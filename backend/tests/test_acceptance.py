@@ -7,6 +7,7 @@ from lyrica_backend.alignment import aligned_line, apply_evidence, coarse_window
 from lyrica_backend.export import export_batch
 from lyrica_backend.lrc import render_lrc
 from lyrica_backend.text import Reader, canonical, lyric_text, prepare_lines, ruby_text
+from lyrica_backend.intervals import merge_instrumentals
 
 
 class ReadingAcceptanceTests(unittest.TestCase):
@@ -59,8 +60,9 @@ class ReadingAcceptanceTests(unittest.TestCase):
 
     def test_source_lines_and_whitespace_survive_to_utf8_export(self):
         texts = lyric_text("\ufeff[ti:曲]\n  宇宙(そら)  \n\n君とFly away")
-        self.assertEqual(texts, ["  宇宙(そら)  ", "君とFly away"])
-        lines = prepare_lines([{"text": text, "source_line": n} for text, n in zip(texts, (2, 4))], self.reader)
+        self.assertEqual(texts, ["  宇宙(そら)  ", "", "君とFly away"])
+        prepared = prepare_lines([{"text": text, "source_line": n} for text, n in zip(texts, (2, 3, 4))], self.reader)
+        lines = [line for line in prepared if not line.get("instrumental")]
         # These are measured-ASR fixtures; timestamps are never inserted by prepare_lines.
         segments = [{"text": "そら", "start": 1.25, "end": 2.5},
                     {"text": "君とFly away", "start": 4, "end": 6}]
@@ -70,7 +72,9 @@ class ReadingAcceptanceTests(unittest.TestCase):
                 for line, window in zip(lines, windows)]
         self.assertEqual([row["source_line"] for row in rows], [2, 4])
         self.assertEqual([row["start"] for row in rows], [1.25, 4])
-        expected = "[00:01.25]  宇宙(そら)  \n[00:04.00]君とFly away\n"
+        rows = merge_instrumentals(prepared, rows, 10)
+        self.assertEqual([row["source_line"] for row in rows], [2,3,4])
+        expected = "[00:01.25]  宇宙(そら)  \n[00:02.50]\n[00:04.00]君とFly away\n"
         self.assertEqual(render_lrc(rows), expected)
         with tempfile.TemporaryDirectory() as folder:
             for format in ("lrc", "txt"):

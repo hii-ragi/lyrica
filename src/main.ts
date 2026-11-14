@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { activeLine, clock, exportable, reconcileRows, restoreTracks, rowsFromText, stem, type LyricRow, type Track } from "./model";
+import { activeLine, clock, exportable, reconcileRows, restoreTracks, rowsFromText, stem, withInstrumentals, type LyricRow, type Track } from "./model";
 import { DEFAULT_OPTIONS, processingOptions } from "./processing";
 import { ProgressView, type ProgressEvent } from "./progress";
 import { createAdvancedSettings, readAdvancedSettings, applyAdvancedSettings, advancedControls, validSettings } from "./settings-ui";
@@ -93,6 +93,7 @@ function renderList() {
 }
 function invalidatePreview() { output.value = ""; }
 function renderRows(track: Track) {
+  track.lines = withInstrumentals(track.lines, track.duration);
   persist();
   tbody.replaceChildren();
   track.lines.forEach((line, index) => {
@@ -103,10 +104,11 @@ function renderRows(track: Track) {
     const time = document.createElement("td");
     const start = document.createElement("input");
     start.type = "number"; start.min = "0"; start.max = String(track.duration ?? 86400); start.step = ".01";
-    start.value = line.start === null ? "" : String(line.start);
+    start.value = line.start === null ? "" : line.start.toFixed(2);
     start.setAttribute("aria-label", `${index + 1}行目の開始時刻（秒）`);
     start.addEventListener("change", () => {
       line.start = start.value.trim() === "" ? null : Number(start.value);
+      if (line.instrumental) line.instrumental_start_manual = true;
       line.review = line.start === null; line.note = line.start === null ? "開始時刻を指定してください" : "手動修正";
       invalidatePreview(); renderRows(track);
     });
@@ -116,10 +118,55 @@ function renderRows(track: Track) {
     const stamp = document.createElement("button"); stamp.className = "quiet";
     stamp.dataset.stamp = "true"; stamp.textContent = "再生位置";
     stamp.addEventListener("click", () => {
-      line.start = Math.round(player.currentTime * 1000) / 1000; line.review = false; line.note = "手動修正";
+      line.start = Math.round(player.currentTime * 100) / 100; line.review = false; line.note = "手動修正";
+      if (line.instrumental) line.instrumental_start_manual = true;
       invalidatePreview(); renderRows(track);
     });
     time.append(start, seek, stamp);
+    const endLabel = document.createElement("label");
+    endLabel.textContent = "終了（秒・ss.xx）";
+    const end = document.createElement("input");
+    end.type = "number"; end.min = "0"; end.max = String(track.duration ?? 86400); end.step = ".01";
+    end.value = line.end === null ? "" : line.end.toFixed(2);
+    end.placeholder = "未確定";
+    end.setAttribute("aria-label", `${index + 1}行目の終了時刻（秒）`);
+    end.addEventListener("change", () => {
+      line.end = end.value.trim() === "" ? null : Number(end.value);
+      if (line.instrumental) line.instrumental_end_manual = true;
+      line.note = "終了時刻を手動修正";
+      invalidatePreview(); renderRows(track);
+    });
+    endLabel.append(end);
+    const endSeek = document.createElement("button"); endSeek.className = "quiet";
+    endSeek.textContent = "終了を再生"; endSeek.disabled = line.end === null;
+    endSeek.addEventListener("click", () => { if (line.end !== null) player.currentTime = line.end; });
+    const endStamp = document.createElement("button"); endStamp.className = "quiet";
+    endStamp.dataset.stamp = "true"; endStamp.textContent = "終了を現在位置に";
+    endStamp.addEventListener("click", () => {
+      line.end = Math.round(player.currentTime * 100) / 100;
+      if (line.instrumental) line.instrumental_end_manual = true;
+      line.note = "終了時刻を手動修正";
+      invalidatePreview(); renderRows(track);
+    });
+    time.prepend(document.createTextNode("開始（秒・ss.xx）"));
+    time.append(endLabel, endSeek, endStamp);
+    const showEnd = line.instrumental || element<HTMLInputElement>("include-line-ends").checked;
+    endLabel.hidden = !showEnd; endSeek.hidden = !showEnd; endStamp.hidden = !showEnd;
+    if (line.instrumental) {
+      const automatic = document.createElement("button"); automatic.className = "quiet";
+      automatic.textContent = "伴奏時刻を自動に戻す";
+      automatic.dataset.stamp = "true";
+      automatic.addEventListener("click", () => {
+        line.instrumental_start_manual = false; line.instrumental_end_manual = false;
+        invalidatePreview(); renderRows(track);
+      });
+      time.append(automatic);
+      const text = document.createElement("td"); text.textContent = "伴奏";
+      const status = document.createElement("td"); status.textContent = line.note;
+      row.classList.add("instrumental");
+      row.append(number, time, text, status); tbody.append(row);
+      return;
+    }
     const text = document.createElement("td");
     const label = document.createElement("p"); label.textContent = line.text;
     const reading = document.createElement("input"); reading.value = line.reading;
@@ -165,7 +212,8 @@ function highlight() {
   const track = selectedTrack();
   const active = track ? activeLine(track.lines, player.currentTime) : -1;
   tbody.querySelectorAll("tr").forEach((row, index) => row.classList.toggle("playing", index === active));
-  element("playback-time").textContent = "再生位置 " + clock(player.currentTime || 0);
+  const seconds = player.currentTime || 0;
+  element("playback-time").textContent = `再生位置 ${clock(seconds)}（${seconds.toFixed(2)} 秒）`;
 }
 player.addEventListener("timeupdate", highlight);
 player.addEventListener("error", () => {
@@ -202,10 +250,11 @@ function options() {
 }
 function saveProcessing() {
   if (!validSettings()) return;
-  try { localStorage.setItem("lyrica-processing-options-v1",JSON.stringify({...options(),export_format:element<HTMLSelectElement>("export-format").value})); }
+  try { localStorage.setItem("lyrica-processing-options-v1",JSON.stringify({...options(),export_format:element<HTMLSelectElement>("export-format").value,include_line_ends:element<HTMLInputElement>("include-line-ends").checked})); }
   catch { addLog("処理設定を保存できませんでした。"); }
 }
-function applyProcessing(saved: typeof DEFAULT_OPTIONS, format = "lrc") {
+function applyProcessing(saved: typeof DEFAULT_OPTIONS, format = "lrc", includeLineEnds = false) {
+  element<HTMLInputElement>("include-line-ends").checked = includeLineEnds;
   for (const [id,value] of [["device",saved.device],["engine",saved.engine],["asr-model",saved.asr_model],
     ["language",saved.language],["align-model",saved.align_model],["cuda-compute-type",saved.cuda_compute_type],
     ["cuda-max-segment",String(saved.cuda_max_segment_seconds)]]) {
@@ -219,7 +268,7 @@ function applyProcessing(saved: typeof DEFAULT_OPTIONS, format = "lrc") {
 function restoreProcessing() {
   try {
     const stored=JSON.parse(localStorage.getItem("lyrica-processing-options-v1") ?? "null");
-    applyProcessing(processingOptions(stored),stored?.export_format==="txt" ? "txt" : "lrc");
+    applyProcessing(processingOptions(stored),stored?.export_format==="txt" ? "txt" : "lrc",stored?.include_line_ends === true);
   } catch {
     applyProcessing(DEFAULT_OPTIONS);
     addLog("保存した処理設定を読み込めませんでした。標準設定を使用します。");
@@ -238,6 +287,12 @@ async function checkRuntime() {
 document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(".options input,.options select").forEach(input=>{
   input.addEventListener("change",()=>{
     saveProcessing();
+    if (input.id === "include-line-ends") {
+      const track = selectedTrack();
+      if (track) renderRows(track);
+      invalidatePreview();
+      if (track && exportable(track.lines, track.duration)) button("preview-lrc").click();
+    }
     controls();
     if (input.id === "export-format") button("export-all").textContent = "4. "+input.value.toUpperCase()+"を一括保存";
     if (input.id === "device") void checkRuntime().catch(error=>message(errorText(error)));
@@ -246,6 +301,9 @@ document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(".options input,
 button("reset-settings").addEventListener("click",async()=>{
   if (busy || checkingRuntime) return;
   applyProcessing(DEFAULT_OPTIONS);
+  const track = selectedTrack();
+  if (track) renderRows(track);
+  invalidatePreview();
   saveProcessing();
   try { await checkRuntime(); message("すべての解析設定を標準に戻しました。"); }
   catch(error) { message("設定を標準に戻しました。環境の確認に失敗しました："+errorText(error)); }
@@ -345,7 +403,11 @@ button("preview-lrc").addEventListener("click", async () => {
   const track = selectedTrack();
   if (!track || !exportable(track.lines, track.duration)) { message("すべての行に、音源内で昇順となる開始時刻を指定してください。"); return; }
   begin();
-  try { output.value = (await runJob<{ lrc: string }>({ operation: "render_lrc", lines: track.lines })).lrc; }
+  try {
+    const includeEnds = element<HTMLInputElement>("include-line-ends").checked;
+    output.value = (await runJob<{ lrc: string }>({ operation: "render_lrc", lines: track.lines, include_line_ends: includeEnds })).lrc;
+    message(includeEnds ? "LRCプレビューを更新しました。終了未確定の行や次の歌詞と重なる区間には空行を追加しません。" : "LRCプレビューを更新しました。");
+  }
   catch (error) { message(errorText(error)); }
   finally { finish(); }
 });
@@ -355,7 +417,7 @@ button("export-all").addEventListener("click", async () => {
   begin();
   try {
     const result = await invoke<{ saved?: string[]; errors?: { name: string; error: string }[]; cancelled?: boolean }>("export_batch", {
-      tracks: eligible.map(t => ({ name: t.name, lines: t.lines })), format: element<HTMLSelectElement>("export-format").value });
+      tracks: eligible.map(t => ({ name: t.name, lines: t.lines, include_line_ends: element<HTMLInputElement>("include-line-ends").checked })), format: element<HTMLSelectElement>("export-format").value });
     if (result.cancelled) { message("保存をキャンセルしました。"); return; }
     for (const path of result.saved ?? []) addLog("保存：" + path);
     for (const error of result.errors ?? []) addLog(error.name + "：" + error.error);

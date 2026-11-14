@@ -29,7 +29,7 @@ def main() -> int:
         operation = request.get("operation")
         with contextlib.redirect_stdout(sys.stderr):
             if operation == "render_lrc":
-                response = {"lrc": render_lrc(request.get("lines"))}
+                response = {"lrc": render_lrc(request.get("lines"), request.get("include_line_ends", False))}
             elif operation == "export_batch":
                 from lyrica_backend.export import export_batch
                 response = export_batch(request["directory"], request["tracks"], request.get("format", "lrc"))

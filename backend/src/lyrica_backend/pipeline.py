@@ -196,7 +196,10 @@ def analyze(request, progress, engine_factory=WhisperEngine, reader_factory=Read
     progress("reading","Sudachiで歌詞の読みを生成しています")
     reader = reader_factory()
     input_lines = request["lines"]
-    lines = prepare_lines(input_lines,reader)
+    prepared = prepare_lines(input_lines,reader)
+    lines = [line for line in prepared if not line.get("instrumental")]
+    if not lines:
+        raise ValueError("伴奏行だけでは解析できません。歌詞を入力してください")
     cache = Path(os.environ.get("HF_HOME",Path.home()/".cache"/"lyrica"))
     cache.mkdir(parents=True,exist_ok=True)
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
@@ -232,6 +235,8 @@ def analyze(request, progress, engine_factory=WhisperEngine, reader_factory=Read
     for previous, following in zip(result,result[1:]):
         if previous["end"] is not None and following["start"] is not None and previous["end"] > following["start"] + .2:
             previous.update(review=True,note="次の行と解析範囲が重なっています。開始時刻を再生確認してください")
+    from lyrica_backend.intervals import merge_instrumentals
+    result = merge_instrumentals(prepared, result, duration)
     progress("complete","解析が完了しました。再生して同期を確認してください")
     return {"lines":result,"duration":duration,"engine":options.get("engine","faster-whisper"),
             "device":device,"gpu_name":gpu_name,

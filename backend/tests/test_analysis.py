@@ -24,10 +24,10 @@ class TextTests(unittest.TestCase):
         self.assertEqual(canonical("ソラ ＡＢＣ、１２３！"), "そらabc123")
 
     def test_plain_and_lrc_input(self):
-        self.assertEqual(lyric_text("\ufeff[ti:曲]\n[00:01.20]宇宙\n\n君へ"), ["宇宙","君へ"])
+        self.assertEqual(lyric_text("\ufeff[ti:曲]\n[00:01.20]宇宙\n\n君へ"), ["宇宙","","君へ"])
 
     def test_invalid_line_format(self):
-        for rows in ([], [{}], [{"text":""}], [{"text":"A\nB"}], [{"text":"a","reading":2}]):
+        for rows in ([], [{}], [{"text":"A\nB"}], [{"text":"a","reading":2}]):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 prepare_lines(rows, FakeReader())
 

@@ -21,6 +21,8 @@
   <label>言語<select id="language"><option value="ja">日本語</option><option value="en">英語</option></select></label>
   <label>保存形式<select id="export-format"><option value="lrc">LRC (.lrc)</option><option value="txt">時刻付きテキスト (.txt)</option></select></label>
   <label class="check"><input id="separate" type="checkbox" checked/>Demucsでボーカルを分離</label>
+  <label class="check"><input id="include-line-ends" type="checkbox"/>歌い終わりに空のタイムスタンプ行を追加</label>
+  <p class="help device-note">終了時刻は音声解析結果を使用し、下の終了欄で修正できます。終了未確定の行や次の歌詞と重なる区間には空行を追加しません。</p>
   <p id="device-note" class="help device-note" role="status">CPUで処理します。</p>
   <details id="advanced-settings"><summary>詳細設定</summary>
   <p class="help">数値は解析の速さや採用条件を調整します。割合は0〜1で指定します（0.5は50%）。設定を緩めて採用した時刻は、再生して確認してください。</p>
@@ -38,13 +40,13 @@
       <div class="heading"><h2 id="track-title"></h2><button id="remove-track" class="quiet">曲を削除</button></div>
       <p id="track-path" class="path"></p>
       <audio id="player" controls preload="metadata"></audio>
-      <p id="playback-time">再生位置 00:00.00</p>
+      <p id="playback-time">再生位置 00:00.00（0.00 秒）</p>
       <label for="lyrics">歌詞（1行につき1フレーズ。時刻の手入力は不要です）</label>
       <textarea id="lyrics" rows="6" placeholder="歌詞をここに貼り付けてください"></textarea>
       <div class="actions"><button id="readings" class="secondary">読みを生成・確認</button><button id="analyze-one">この曲を解析</button><button id="preview-lrc" class="secondary">LRCをプレビュー</button></div>
       <p id="track-status" role="status"></p>
       <p class="help">「宇宙(そら)」や「宇宙（そら）」は括弧内の読みを優先します。必要なら読みを手動修正できます。「移動」でその行の開始位置に移動します。「再生位置」で現在の位置を行の開始時刻に設定できます。</p>
-      <div class="table-scroll"><table><thead><tr><th>行</th><th>開始（秒）</th><th>歌詞／読み</th><th>確認</th></tr></thead><tbody id="rows"></tbody></table></div>
+      <div class="table-scroll"><table><thead><tr><th>行</th><th>開始／終了（秒）</th><th>歌詞／読み</th><th>確認</th></tr></thead><tbody id="rows"></tbody></table></div>
       <label for="output">LRCプレビュー</label><textarea id="output" rows="5" readonly></textarea>
     </div>
   </section>

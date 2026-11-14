@@ -19,7 +19,7 @@ def export_batch(directory, tracks, format="lrc"):
             stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(name).stem).strip(" .")[:100] or "lyrics"
             if stem.split(".")[0].upper() in {"CON","PRN","AUX","NUL", *[f"COM{i}" for i in range(1,10)], *[f"LPT{i}" for i in range(1,10)]}:
                 stem = "_" + stem
-            lrc = render_lrc(track["lines"])
+            lrc = render_lrc(track["lines"], track.get("include_line_ends", False))
             for index in range(10000):
                 target = directory / (f"{stem}.{format}" if not index else f"{stem}_{index}.{format}")
                 try:

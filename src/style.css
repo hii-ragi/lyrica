@@ -62,7 +62,7 @@ main { padding: 20px 24px; max-width: 1600px; margin: auto; }
 .workspace { display: grid; grid-template-columns: 265px minmax(0, 1fr); gap: 16px; align-items: start; }
 aside p, .help { color: var(--muted); line-height: 1.7; }
 aside ul { list-style: none; padding: 0; margin: 0; }
-#tracks, #output { height: 60vh; overflow-y: auto; }
+#tracks { height: 60vh; overflow-y: auto; }
 .track {
   display: block;
   width: 100%;
@@ -117,7 +117,7 @@ button:disabled { opacity: .45; cursor: default; }
 .table-scroll { max-height: 60vh; overflow: auto; }
 #tracks, .table-scroll, #log { scrollbar-color: #bba78a var(--paper); }
 .table-scroll th { position: sticky; top: 0; z-index: 1; }
-#output { resize: none; }
+#output { height: 10rem; overflow-y: auto; resize: vertical; }
 table { width: 100%; border-collapse: collapse; }
 th { font-size: 12px; text-align: left; background: #eadfcf; padding: 10px; }
 td { border-bottom: 1px solid var(--border); padding: 10px; vertical-align: top; }

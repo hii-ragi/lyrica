@@ -1,6 +1,22 @@
 import { test, expect, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { resolve, join } from "node:path";
 
 async function desktop(page: Page, unresolved = false, nvidia = true) {
+  // Render through the real backend so a successful UI test requires actual LRC output.
+  await page.exposeFunction("renderLrcForTest", (request: any) => {
+    const python = process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python";
+    if (request.operation === "export_batch") {
+      const root = resolve("build/ui-export-tests");
+      mkdirSync(root, { recursive: true });
+      request.directory = mkdtempSync(join(root, "export-"));
+    }
+    const result = JSON.parse(execFileSync(existsSync(python) ? python : "python",
+      ["-m", "lyrica_backend.cli"], { input: JSON.stringify(request), encoding: "utf8" }));
+    if (result.saved) result.contents = result.saved.map((path: string) => readFileSync(path, "utf8"));
+    return result;
+  });
   await page.addInitScript(({ unresolved, nvidia }) => {
     const host = window as unknown as {
       isTauri: boolean; __TAURI_INTERNALS__: object; exports: unknown[]; exportFormat: string;
@@ -35,7 +51,12 @@ async function desktop(page: Page, unresolved = false, nvidia = true) {
         if (command === "select_lyrics") return [
           { name: "星.txt", text: "星の歌\n夜の歌" }, { name: "空.txt", text: "空の歌\n朝の歌" },
         ];
-        if (command === "export_batch") { host.exports = args.tracks; host.exportFormat = args.format; return { saved: ["星.lrc","空.lrc"], errors: [] }; }
+        if (command === "export_batch") {
+          host.exports = args.tracks; host.exportFormat = args.format;
+          const result = await (window as any).renderLrcForTest({operation:"export_batch", ...args});
+          (window as any).exportContents = result.contents;
+          return result;
+        }
         if (command === "cancel_job") { host.cancelled = true; return; }
         if (command === "backend_job") {
           const request = args.request;
@@ -63,7 +84,7 @@ async function desktop(page: Page, unresolved = false, nvidia = true) {
                 end: 3+index*3, review: unresolved && index === 0, confidence: .9, note: "",
               })) };
           }
-          if (request.operation === "render_lrc") return { lrc: "[00:01.00]" + request.lines[0].text };
+          if (request.operation === "render_lrc") return await (window as any).renderLrcForTest(request);
         }
         return null;
       },
@@ -104,12 +125,13 @@ test("曲の一括登録→解析→同期修正→プレビュー→一括保�
   await page.getByLabel("1行目の同期を確認済みにする").uncheck();
   await expect(page.getByLabel("1行目の同期を確認済みにする")).not.toBeChecked();
   await page.getByLabel("1行目の同期を確認済みにする").check();
-  await expect(page.getByLabel("1行目の開始時刻（秒）")).toHaveValue("1");
+  await expect(page.getByLabel("1行目の開始時刻（秒）")).toHaveValue("1.00");
   await expect.poll(() => page.locator("#player").evaluate((audio: HTMLAudioElement) => audio.readyState)).toBeGreaterThanOrEqual(1);
   await page.locator("#player").evaluate((audio: HTMLAudioElement) => { audio.currentTime = 2.5; });
   await expect(page.locator("#player")).toHaveJSProperty("currentTime",2.5);
   await page.locator("#rows tr").first().getByRole("button",{name:"再生位置"}).click();
-  await expect(page.getByLabel("1行目の開始時刻（秒）")).toHaveValue("2.5");
+  await expect(page.getByLabel("1行目の開始時刻（秒）")).toHaveValue("2.50");
+  await expect(page.locator("#playback-time")).toHaveText("再生位置 00:02.50（2.50 秒）");
   await page.locator("#preview-lrc").click();
   await expect(page.locator("#output")).toHaveValue(/星の歌/);
   await page.locator("#export-all").click();
@@ -128,7 +150,47 @@ test("曲の一括登録→解析→同期修正→プレビュー→一括保�
   await expect(page.locator("#status")).toContainText("前回の作業を復元");
   expect(await page.evaluate(() => localStorage.getItem("lyricgen-workspace-v1"))).toBeNull();
   expect(await page.evaluate(() => localStorage.getItem("lyrica-workspace-v1"))).not.toBeNull();
-  await expect(page.getByLabel("1行目の開始時刻（秒）")).toHaveValue("2.5");
+  await expect(page.getByLabel("1行目の開始時刻（秒）")).toHaveValue("2.50");
+});
+
+test("終了時刻出力を切り替え、プレビュー・保存へ渡し設定を復元する", async ({page}) => {
+  await desktop(page);
+  const option = page.locator("#include-line-ends");
+  await expect(option).not.toBeChecked();
+  await page.locator("#analyze-all").click();
+  await expect(page.locator("#status")).toContainText("2曲完了");
+  await expect(page.getByLabel("1行目の終了時刻（秒）")).toBeHidden();
+  await option.check();
+  await expect(page.getByLabel("1行目の終了時刻（秒）")).toHaveValue("3.00");
+  await page.getByLabel("1行目の終了時刻（秒）").fill("2.75");
+  await page.getByLabel("1行目の終了時刻（秒）").press("Tab");
+  await option.check();
+  await page.locator("#preview-lrc").click();
+  await expect(page.locator("#output")).toHaveValue("[00:01.00]星の歌\n[00:02.75]\n[00:04.00]夜の歌\n[00:06.00]\n");
+  await expect.poll(() => page.evaluate(() => (window as any).requests
+    .filter((r: any) => r.operation === "render_lrc").at(-1)?.include_line_ends)).toBe(true);
+  await page.locator("#export-all").click();
+  await expect(page.locator("#status")).toContainText("2曲を保存");
+  expect(await page.evaluate(() => (window as any).exports.every((t: any) =>
+    t.include_line_ends === true && t.lines[0].end === (t.name === "星.mp3" ? 2.75 : 3)))).toBe(true);
+  expect(await page.evaluate(() => (window as any).exportContents[0])).toBe(
+    "[00:01.00]星の歌\n[00:02.75]\n[00:04.00]夜の歌\n[00:06.00]\n");
+  await page.reload();
+  await expect(option).toBeChecked();
+  await expect(page.getByLabel("1行目の終了時刻（秒）")).toHaveValue("2.75");
+  await option.uncheck();
+  await expect(page.getByLabel("1行目の終了時刻（秒）")).toBeHidden();
+  await expect(page.locator("#output")).toHaveValue("[00:01.00]星の歌\n[00:04.00]夜の歌\n");
+  await page.locator("#export-all").click();
+  await expect(page.locator("#status")).toContainText("2曲を保存");
+  expect(await page.evaluate(() => (window as any).exportContents[0])).toBe(
+    "[00:01.00]星の歌\n[00:04.00]夜の歌\n");
+  await expect.poll(() => page.evaluate(() => (window as any).requests
+    .filter((r: any) => r.operation === "render_lrc").at(-1)?.include_line_ends)).toBe(false);
+  await option.check();
+  await page.locator("#advanced-settings summary").click();
+  await page.locator("#reset-settings").click();
+  await expect(option).not.toBeChecked();
 });
 
 test("時刻未確定の曲は保存対象にせず、手動修正で保存可能になる", async ({page}) => {
@@ -238,13 +300,50 @@ test("保存形式TXTを選択して一括保存に渡し、元ファイルの�
   await page.locator("#lyrics").fill("宇宙(そら)\n\n君とFly away");
   await page.locator("#analyze-one").click();
   await expect(page.locator("#status")).toContainText("1曲完了");
-  await expect(page.locator("#rows tr").nth(1).locator("td").first()).toHaveText("3");
+  await expect(page.locator("#rows tr").nth(1)).toHaveClass(/instrumental/);
+  await expect(page.locator("#rows tr").nth(1).locator("input")).toHaveCount(2);
+  await expect(page.getByLabel("2行目の読み")).toHaveCount(0);
+  await expect(page.locator("#rows tr").nth(1).locator("td").nth(2)).toHaveText("伴奏");
+  await expect(page.locator("#rows tr").nth(2).locator("td").first()).toHaveText("3");
   await page.locator("#export-format").selectOption("txt");
   await page.locator("#export-all").click();
   await expect(page.locator("#status")).toContainText("保存しました");
   const saved=await page.evaluate(()=>({format:(window as any).exportFormat,tracks:(window as any).exports}));
   expect(saved.format).toBe("txt");
-  expect(saved.tracks[0].lines.map((line:any)=>[line.text,line.source_line])).toEqual([["宇宙(そら)",1],["君とFly away",3]]);
+  expect(saved.tracks[0].lines.map((line:any)=>[line.text,line.source_line])).toEqual([["宇宙(そら)",1],["",2],["君とFly away",3]]);
+  expect(await page.evaluate(()=>(window as any).exportContents[0])).toContain("[00:03.00]\n");
+  await page.locator("#include-line-ends").check();
+  await page.getByLabel("1行目の終了時刻（秒）").fill("2.5");
+  await page.getByLabel("1行目の終了時刻（秒）").press("Tab");
+  await page.locator("#preview-lrc").click();
+  await expect(page.locator("#output")).toHaveValue(/\[00:02\.50\]\n/);
+  await page.reload();
+  await expect(page.locator("#rows tr.instrumental")).toHaveCount(1);
+  await expect(page.locator("#rows tr.instrumental input")).toHaveCount(2);
+});
+
+test("伴奏時刻を手動追加し、秒数表示・保存・復元・自動への復帰ができる",async({page})=>{
+  await desktop(page);
+  await page.locator("#lyrics").fill("A\n\nB");
+  await page.locator("#analyze-one").click();
+  await expect(page.locator("#status")).toContainText("1曲完了");
+  await expect(page.getByLabel("2行目の開始時刻（秒）")).toHaveValue("3.00");
+  await page.getByLabel("2行目の開始時刻（秒）").fill("3.5");
+  await page.getByLabel("2行目の開始時刻（秒）").press("Tab");
+  await expect(page.getByLabel("2行目の開始時刻（秒）")).toHaveValue("3.50");
+  await page.getByLabel("2行目の終了時刻（秒）").fill("6.5");
+  await page.getByLabel("2行目の終了時刻（秒）").press("Tab");
+  await page.locator("#preview-lrc").click();
+  await expect(page.locator("#output")).toHaveValue("[00:01.00]A\n[00:03.50]\n[00:07.00]B\n");
+  await page.locator("#export-all").click();
+  await expect(page.locator("#status")).toContainText("保存しました");
+  expect(await page.evaluate(()=>(window as any).exportContents[0])).toContain("[00:03.50]\n");
+  await page.reload();
+  await expect(page.getByLabel("2行目の開始時刻（秒）")).toHaveValue("3.50");
+  await expect(page.getByLabel("2行目の終了時刻（秒）")).toHaveValue("6.50");
+  await page.locator("#rows tr.instrumental").getByRole("button",{name:"伴奏時刻を自動に戻す"}).click();
+  await expect(page.getByLabel("2行目の開始時刻（秒）")).toHaveValue("3.00");
+  await expect(page.getByLabel("2行目の終了時刻（秒）")).toHaveValue("7.00");
 });
 
 test("詳細設定を保存・送信し、1クリックで全標準値へ戻して再起動後も保持する",async({page})=>{
@@ -290,7 +389,7 @@ test("詳細設定を保存・送信し、1クリックで全標準値へ戻し�
   await expect(page.locator("#status")).toContainText("標準に戻しました");
   expect(await values()).toEqual(defaults);
   await expect(page.locator("#tracks li")).toHaveCount(2);
-  await expect(page.getByLabel("1行目の開始時刻（秒）")).toHaveValue("1");
+  await expect(page.getByLabel("1行目の開始時刻（秒）")).toHaveValue("1.00");
   await page.reload();
   await expect(page.locator("#environment")).toHaveText("解析環境：準備済み");
   expect(await values()).toEqual(defaults);

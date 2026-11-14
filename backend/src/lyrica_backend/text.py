@@ -21,9 +21,8 @@ def ruby_text(text: str) -> str:
 def lyric_text(text: str) -> list[str]:
     if not isinstance(text, str):
         raise ValueError("歌詞はテキストで指定してください")
-    return [clean for line in text.removeprefix("\ufeff").splitlines()
-            if not _METADATA.match(line.strip())
-            if (clean := _TIMESTAMP.sub("", line)).strip()]
+    return [_TIMESTAMP.sub("", line) for line in text.removeprefix("\ufeff").splitlines()
+            if not _METADATA.match(line.strip())]
 
 
 def canonical(text: str) -> str:
@@ -73,11 +72,18 @@ def prepare_lines(lines: list[dict], reader: Reader) -> list[dict]:
         if not isinstance(line, dict) or not isinstance(line.get("text"), str):
             raise ValueError("歌詞の形式が不正です")
         text = line["text"]
-        if not text.strip() or any(c in text for c in "\r\n\0") or len(text) > 1000:
-            raise ValueError("各歌詞は空でない1行（1000文字以内）にしてください")
+        if any(c in text for c in "\r\n\0") or len(text) > 1000:
+            raise ValueError("各歌詞は1000文字以内の1行にしてください")
         source_line = line.get("source_line", index)
         if isinstance(source_line, bool) or not isinstance(source_line, int) or source_line < 1:
             raise ValueError("元の行番号は正の整数で指定してください")
+        if not text.strip():
+            prepared.append({"text":text, "source_line":source_line, "instrumental":True,
+                             "reading":"", "normalized":"", "tokens":[], "alignment_text":"",
+                             "instrumental_start_manual":line.get("instrumental_start_manual") is True,
+                             "instrumental_end_manual":line.get("instrumental_end_manual") is True,
+                             "start":line.get("start"), "end":line.get("end")})
+            continue
         automatic, tokens = reader.reading(text)
         override = line.get("reading", "")
         if not isinstance(override, str):
